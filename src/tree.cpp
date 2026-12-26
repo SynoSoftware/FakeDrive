@@ -77,22 +77,52 @@ Node* Tree::add(Node* parent, std::wstring name, bool folder)
     return node;
 }
 
-void Tree::offer(const FileSet& files)
+std::vector<Node*> Tree::folders_of(const FileSet& files)
 {
     std::vector<Node*> folders;
     for (std::uint32_t i = 0; i < files.folders; ++i) {
-        folders.push_back(add(root_, std::format(L"folder{:06}", i), true));
+        std::wstring name = std::format(L"folder{:06}", i);
+        const auto there = root_->children->find(name);
+        const bool found = there != root_->children->end();
+        folders.push_back(found ? *there : add(root_, std::move(name), true));
     }
+    return folders;
+}
+
+void Tree::offer(const FileSet& files, std::uint32_t number, const std::vector<Node*>& folders)
+{
+    Node* parent = folders.empty() ? root_ : folders[files.folder(number)];
+    Node* file = add(parent, files.name(number), false);
+    file->size = files.size(number);
+    file->number = number;
+    file->right.add(0, file->size);
+    file->created = file->accessed = file->written = file->changed = files.written(number);
+    // An offered file takes its room whatever the capacity is.
+    used_ = (std::min)(capacity_, used_ + allocated(file->size));
+}
+
+void Tree::offer(const FileSet& files)
+{
+    const std::vector<Node*> folders = folders_of(files);
     for (std::uint32_t i = 0; i < files.files; ++i) {
-        const std::uint32_t number = files.first + i;
-        Node* parent = folders.empty() ? root_ : folders[files.folder(number)];
-        Node* file = add(parent, files.name(number), false);
-        file->size = files.size(number);
-        file->number = number;
-        file->right.add(0, file->size);
-        file->created = file->accessed = file->written = file->changed = files.written(number);
-        // An offered file takes its room whatever the capacity is.
-        used_ = (std::min)(capacity_, used_ + allocated(file->size));
+        offer(files, files.first + i, folders);
+    }
+}
+
+void Tree::offer(const Copy& copy)
+{
+    const std::vector<Node*> folders = folders_of(copy.original);
+    for (std::uint32_t i = 0; i < copy.original.files; ++i) {
+        switch (copy.state(i)) {
+        case Copy::SAME:
+            offer(copy.original, copy.original.first + i, folders);
+            break;
+        case Copy::OUTDATED:
+            offer(copy.older, copy.older.first + i, folders);
+            break;
+        case Copy::MISSING:
+            break;
+        }
     }
 }
 

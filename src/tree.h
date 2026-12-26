@@ -64,8 +64,10 @@ public:
     Tree(const Tree&) = delete;
     Tree& operator=(const Tree&) = delete;
 
-    // Puts `files` on the still empty drive.
+    // Each puts files on the drive before it starts. All of them share the
+    // folders.
     void offer(const FileSet& files);
+    void offer(const Copy& copy);
 
     Node* root() { return root_; }
     const Node* root() const { return root_; }
@@ -96,6 +98,9 @@ public:
 
 private:
     Node* add(Node* parent, std::wstring name, bool folder);
+    // The folders of `files`, in the order of their indexes.
+    std::vector<Node*> folders_of(const FileSet& files);
+    void offer(const FileSet& files, std::uint32_t number, const std::vector<Node*>& folders);
 
     Node* root_;
     std::uint64_t capacity_;

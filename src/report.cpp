@@ -46,19 +46,25 @@ private:
     std::vector<std::wstring> lines_;
 };
 
-// The files of which no copy arrived, for each set of which some did.
-Finding not_arrived(const Catalog& catalog, const std::vector<bool>& arrived)
+// The files that the drive does not hold, for each set of which some arrived,
+// and for the set `expected`, when that has files.
+Finding not_arrived(const Catalog& catalog, const std::vector<bool>& arrived,
+    const std::vector<bool>& held, const FileSet& expected)
 {
     Finding missing(L"did not arrive");
     for (const FileSet& set : catalog.sets()) {
         const auto first = arrived.begin() + set.first;
-        if (std::find(first, first + set.files, true) == first + set.files) {
+        const bool some_arrived = std::find(first, first + set.files, true) != first + set.files;
+        // Of a set of older versions only the outdated files are on a drive,
+        // so no drive has to hold all of its numbers.
+        const bool is_expected = expected.files > 0 && set.first == expected.first;
+        if (set.newer > 0 || (!some_arrived && !is_expected)) {
             continue;
         }
         for (std::uint32_t i = 0; i < set.files; ++i) {
             const std::uint32_t number = set.first + i;
             // An empty file has no bytes that say which one it is.
-            if (!arrived[number] && set.size(number) > 0) {
+            if (!held[number] && set.size(number) > 0) {
                 missing.add(set.name(number));
             }
         }
@@ -81,14 +87,19 @@ bool report(const Drive& drive, const Catalog& catalog)
     unsigned long long right = 0;
     unsigned long long bytes = 0;
     std::vector<bool> arrived(catalog.end());
+    // Also the files that it had from the start.
+    std::vector<bool> held(catalog.end());
     const Format& format = drive.format();
     each_file(drive.tree().root(), [&](const Node& file) {
+        const FileSet* set = catalog.find(file.number);
+        if (set) {
+            held[file.number] = true;
+        }
         if (!file.received) {
             return;
         }
         ++received;
         bytes += file.size;
-        const FileSet* set = catalog.find(file.number);
         if (!set) {
             if (file.size > 0) {
                 unknown.add(Tree::path(&file));
@@ -113,7 +124,7 @@ bool report(const Drive& drive, const Catalog& catalog)
             redated.add(Tree::path(&file));
         }
     });
-    const Finding missing = not_arrived(catalog, arrived);
+    const Finding missing = not_arrived(catalog, arrived, held, drive.expected());
 
     wprintf(L"%s received %llu files, %llu bytes: %llu right\n", drive.name().c_str(), received,
         bytes, right);

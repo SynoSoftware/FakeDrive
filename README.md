@@ -20,7 +20,7 @@ pwsh ./check.ps1
 
 `check.ps1` copies between two fake drives with robocopy, breaks the copy in
 three ways, and expects each to be seen. Then it measures the speeds it set, and
-checks a FAT32 drive and a write-protected one.
+checks a FAT32 drive, a write-protected one and a pair to bring in step.
 
 ```powershell
 build\fakedrive.exe '@four-disks.txt'
@@ -207,6 +207,32 @@ protected", as an SD card with its lock switch set. `label=` sets its name.
 `file_index=no` makes a drive give every file and folder the file index 0. Some
 drives that programs make do that, and a program that tells two files apart by
 their index must then find another way.
+
+## Two drives to bring in step
+
+A program that synchronizes needs two drives that hold nearly the same files.
+
+```powershell
+build\fakedrive.exe disk profile=nvme S: files=10000 folders=100 disk profile=usb-stick T: like=S: missing=5% outdated=5% files=200
+```
+
+- **`like=S:`** T: holds the files of S: from the start, as after an earlier
+  copy.
+- **`missing=5%`** Of those files, 5 in 100 are not there.
+- **`outdated=5%`** Another 5 in 100 are older versions: the same name, other
+  bytes, and a date one day earlier.
+- **`files=200`** Its own files are ones that S: does not have. They lie in the
+  same folders.
+
+Such a drive is right, and the exit code 0, only when it holds every file of
+the other drive. The report says how many files arrived, so it shows a program
+that copied more than the missing and outdated ones. With 40 files, robocopy
+copied the 8 that it had to, and the drive was right.
+
+To test the other direction, where the target holds the newer files, bring S:
+in step with T:. The exit code is then 1 whatever the program does, because T:
+still lacks files of S:. Read the line of S: in the report: it says how many
+older versions the program wrote over the newer files.
 
 ## How the check works
 

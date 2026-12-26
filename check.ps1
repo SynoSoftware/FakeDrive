@@ -118,7 +118,7 @@ Test-Speed 'a server makes 20 folders a second' 2 ('disk', 'changes=20', $Target
     foreach ($i in 1..40) { [IO.Directory]::CreateDirectory("$Target\$i") }
 }
 
-# What a drive is like: its file system and its lock.
+# What a drive is like: its file system, its lock, and the files of another drive.
 $stick = 'disk', $Source, 'files=20', 'disk', 'profile=usb-stick', $Target
 $result = Use-Drives $stick {
     Copy-All
@@ -140,6 +140,13 @@ $result = Use-Drives 'disk', $Source, 'files=3', 'protected=yes' {
     try { Remove-Item "$Source\file00000001.bin" -ErrorAction Stop } catch { $script:refused++ }
 }
 Write-Result ($refused -eq 2) 'a write-protected drive refuses a new file and a delete' "$refused of 2 refused"
+$stale = 'disk', $Source, 'files=200', 'folders=4', 'disk', $Target, "like=$Source", 'missing=10%', 'outdated=10%'
+$result = Use-Drives $stale { }
+Write-Result ($result.ExitCode -eq 1) 'a drive like another lacks files before a copy' "exit $($result.ExitCode)`n$($result.Report)"
+$result = Use-Drives $stale { Copy-All }
+$copied = [int]($result.Report -match "$Target received (\d+) files" ? $Matches[1] : -1)
+Write-Result ($result.ExitCode -eq 0 -and $copied -gt 0 -and $copied -lt 100) `
+    'a copy brings only the missing and outdated files' "exit $($result.ExitCode), $copied files`n$($result.Report)"
 # robocopy ends while Windows still keeps the small files in memory.
 $result = Use-Drives 'disk', $Source, 'files=200', 'size=1K-3K', 'disk', 'type=network', 'cache=yes', $Target { Copy-All }
 Write-Result ($result.ExitCode -eq 0) 'a verdict at once counts what Windows still keeps in memory' `

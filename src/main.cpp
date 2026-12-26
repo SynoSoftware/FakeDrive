@@ -72,6 +72,11 @@ The drive itself, after its name:
   file_index=no     it gives every file the number 0, as some drives made by
                     programs do, so a program cannot tell two files apart by it
 
+For a program that brings two drives in step, after a drive:
+  like=S:           it holds the files of S: already, as after an earlier copy
+  missing=5%        of those files, this share is not there
+  outdated=5%       and this share is an older version, with the same name
+
 Sizes take K, M, G or T. Example: 100000 files on an SSD with two drives, and a
 USB stick:
 
@@ -191,6 +196,16 @@ bool apply_speed(std::wstring_view key, std::wstring_view value, Speed& speed)
     return true;
 }
 
+// A share of 100, such as `5%`.
+std::optional<std::uint32_t> parse_share(std::wstring_view text)
+{
+    if (!text.ends_with(L'%')) {
+        return std::nullopt;
+    }
+    const auto share = parse_number(text.substr(0, text.size() - 1));
+    return share && *share <= 100 ? std::optional(static_cast<std::uint32_t>(*share)) : std::nullopt;
+}
+
 // Applies the setting `key` to `drive`. False when it is no such setting, or
 // when `value` is wrong.
 bool apply_drive(std::wstring_view key, std::wstring_view value, DriveOptions& drive)
@@ -211,6 +226,16 @@ bool apply_drive(std::wstring_view key, std::wstring_view value, DriveOptions& d
         bool& setting = key == L"protected" ? drive.write_protected : drive.file_index;
         setting = value == L"yes";
         return value == L"yes" || value == L"no";
+    }
+    if (key == L"like") {
+        drive.like = value;
+        return is_drive(value);
+    }
+    if (key == L"missing" || key == L"outdated") {
+        const auto share = parse_share(value);
+        std::uint32_t& setting = key == L"missing" ? drive.copy.missing : drive.copy.outdated;
+        setting = share.value_or(setting);
+        return share.has_value();
     }
     const auto amount = parse_number(value);
     constexpr std::uint64_t most_entries = 100'000'000;
@@ -302,6 +327,43 @@ std::vector<std::wstring> read_words(const wchar_t* path)
     return words;
 }
 
+// Makes `drive` hold the files of the drive that its `like` names. False when
+// that cannot be, which it then says.
+bool copy_files(Setup& setup, DriveOptions& drive)
+{
+    Copy& copy = drive.copy;
+    if (drive.like.empty()) {
+        if (copy.missing + copy.outdated > 0) {
+            fwprintf(stderr, L"fakedrive: %s needs like= to say whose files are missing or outdated\n",
+                drive.name.c_str());
+        }
+        return copy.missing + copy.outdated == 0;
+    }
+    const DriveOptions* other = nullptr;
+    for (const DiskOptions& disk : setup.disks) {
+        for (const DriveOptions& candidate : disk.drives) {
+            if (&candidate != &drive && _wcsicmp(candidate.name.c_str(), drive.like.c_str()) == 0) {
+                other = &candidate;
+            }
+        }
+    }
+    const wchar_t* fault = !other ? L"there is no such other drive"
+        : other->files.files == 0 ? L"that drive offers no files, give it files="
+        : copy.missing + copy.outdated > 100 ? L"missing and outdated are more than 100% together"
+                                             : nullptr;
+    if (fault) {
+        fwprintf(stderr, L"fakedrive: %s cannot be like %s: %s\n", drive.name.c_str(),
+            drive.like.c_str(), fault);
+        return false;
+    }
+    copy.original = other->files;
+    copy.older = copy.original;
+    copy.older.newer = copy.original.first;
+    copy.older.format = drive.format;
+    copy.older = setup.catalog.add(copy.older);
+    return true;
+}
+
 // Whether the file system of `drive` can hold the largest file of `files`.
 // When not, it says so.
 bool fits(const DriveOptions& drive, const FileSet& files)
@@ -331,11 +393,17 @@ std::optional<Setup> parse(const std::vector<std::wstring>& words)
             return std::nullopt;
         }
         for (DriveOptions& drive : disk.drives) {
-            if (!fits(drive, drive.files)) {
-                return std::nullopt;
-            }
             drive.files.format = drive.format;
             drive.files = setup.catalog.add(drive.files);
+        }
+    }
+    // Only now has every drive its files, which another one can be like.
+    for (DiskOptions& disk : setup.disks) {
+        for (DriveOptions& drive : disk.drives) {
+            if (!copy_files(setup, drive) || !fits(drive, drive.files)
+                || !fits(drive, drive.copy.original)) {
+                return std::nullopt;
+            }
         }
     }
     return setup;

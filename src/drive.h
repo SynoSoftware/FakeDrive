@@ -28,6 +28,9 @@ struct DriveOptions {
     bool file_index = true;
     // The files that it offers.
     FileSet files;
+    // The drive whose files it holds from the start, and how; empty for none.
+    std::wstring like;
+    Copy copy;
 
     bool is_share() const { return name.starts_with(L"\\\\") && !name.starts_with(L"\\\\.\\"); }
 };
@@ -59,6 +62,9 @@ public:
 
     const std::wstring& name() const { return name_; }
     const Format& format() const { return format_; }
+    // The files of another drive that it is to hold in the end. Without files
+    // when it was not set up as a copy.
+    const FileSet& expected() const { return expected_; }
 
     // It keeps its files whatever the link.
     void set_link(Link link);
@@ -97,6 +103,7 @@ private:
     const std::wstring label_;
     const bool write_protected_;
     const bool file_index_;
+    const FileSet expected_;
     const Catalog& catalog_;
     Disk& disk_;
     // Guards the link.

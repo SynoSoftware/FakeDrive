@@ -456,10 +456,12 @@ Drive::Drive(const DriveOptions& options, const Catalog& catalog, Disk& disk)
     , label_(options.label)
     , write_protected_(options.write_protected)
     , file_index_(options.file_index)
+    , expected_(options.copy.original)
     , catalog_(catalog)
     , disk_(disk)
     , tree_(options.capacity, options.format, open_to_all())
 {
+    tree_.offer(options.copy);
     tree_.offer(options.files);
 }
 
