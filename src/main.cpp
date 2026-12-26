@@ -1,6 +1,7 @@
 // fakedrive: drives that hold no data. See README.md.
 
 #include "drive.h"
+#include "help.h"
 #include "profile.h"
 #include "report.h"
 #include "view.h"
@@ -24,72 +25,6 @@
 namespace {
 
 enum Exit { ALL_RIGHT = 0, WRONG_FILES = 1, WRONG_USAGE = 2, NOT_STARTED = 3 };
-
-constexpr const wchar_t* HELP = LR"(Fake drives: files whose bytes are calculated, and a check of all that is written.
-
-  fakedrive disk [speed] <drive> [files] [<drive> [files]] [disk ...]
-  fakedrive @settings.txt
-
-A drive is a free letter such as S:, or a share such as \\fake\share. All
-drives after one "disk" are on that disk and share its speed. A settings file
-holds the same words, on as many lines as you like; # starts a comment.
-With \\.\S: the Mount Manager of Windows gives the letter. That needs an
-administrator, and gives the drive a volume name, as a real drive has.
-
-A whole drive of a usual kind, after "disk":
-  profile=usb-stick the speed, file system, size and label of an nvme, ssd, hdd,
-                    portable-hdd, portable-ssd, usb-stick, sd-card, nas or
-                    remote-share; the settings after it change them
-
-Speed, after "disk". Without it, a disk is as fast as the PC:
-  type=ssd          the usual speed of an ssd (SATA), nvme, usb, hdd or network;
-                    the settings after it change it
-  bandwidth=500M    bytes per second, or read=500M and write=300M apart
-  iops=90000        requests per second, when it is given at_once of them
-  at_once=8         how many requests it works on at the same time, 1 to 256;
-                    more can wait
-  seek=yes          only a request that does not go on where the last one ended
-                    counts for iops, as on a hard disk
-  open=1ms          the time of each open and of each part of a folder's list
-  change=500us      the time of each create, rename and delete
-  changes=850       creates, renames and deletes per second, which it makes one
-                    after another, as a server does for one PC
-  line=yes          opens, creates and the like wait behind the bytes that are on
-                    their way, as on one network connection
-  cache=yes         Windows keeps the files in memory, as for a real disk
-
-Files, after a drive:
-  files=3000000     offer this many files to copy
-  size=4K           the size of each, or a range such as 1K-64K
-  folders=1000      spread them over this many folders
-
-The drive itself, after its name:
-  format=fat32      its file system: ntfs, fat32 or exfat. It decides the largest
-                    file, how exact the dates are and the size of a cluster
-  capacity=1T       the size of the drive
-  label=BACKUP      its name in Windows
-  protected=yes     it refuses every change, as a card with its lock switch set
-  file_index=no     it gives every file the number 0, as some drives made by
-                    programs do, so a program cannot tell two files apart by it
-
-For a program that brings two drives in step, after a drive:
-  like=S:           it holds the files of S: already, as after an earlier copy
-  missing=5%        of those files, this share is not there
-  outdated=5%       and this share is an older version, with the same name
-
-Sizes take K, M, G or T. Example: 100000 files on an SSD with two drives, and a
-USB stick:
-
-  fakedrive disk type=ssd S: files=100000 size=1K-64K T: disk type=usb U:
-
-While it runs, it shows once a second what each disk does. Enter prints what
-each drive received. Type quit to end; the exit code is then 0 when every file
-is right, and 1 when one is wrong or missing.
-
-  away T:     T: is gone, as when its cable is pulled, and every call fails
-  hang T:     T: does not answer, and every call waits
-  back T:     T: works again, with the files it had
-)";
 
 bool is_drive(std::wstring_view text)
 {
@@ -383,7 +318,8 @@ std::optional<Setup> parse(const std::vector<std::wstring>& words)
     Setup setup;
     for (const std::wstring& word : words) {
         if (!add_word(word, setup)) {
-            fwprintf(stderr, L"fakedrive: \"%s\" is wrong here\n", word.c_str());
+            fwprintf(stderr, L"fakedrive: \"%s\" is wrong here. fakedrive --help lists every setting\n",
+                word.c_str());
             return std::nullopt;
         }
     }
@@ -426,12 +362,30 @@ bool set_link(const std::string& line, const std::vector<std::unique_ptr<Drive>>
     return true;
 }
 
+// Prints the help, in colors when stdout is a console that draws them and
+// NO_COLOR does not forbid them.
+void print_help(Help screen)
+{
+    wchar_t forbidden[2];
+    const HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    const bool color = GetEnvironmentVariableW(L"NO_COLOR", forbidden, 2) == 0
+        && GetConsoleMode(console, &mode)
+        && SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    wprintf(L"%s", help(screen, color).c_str());
+}
+
 } // namespace
 
 int wmain(int count, wchar_t** arguments)
 {
     _setmode(_fileno(stdout), _O_U8TEXT);
     _setmode(_fileno(stderr), _O_U8TEXT);
+    const std::wstring_view first = count > 1 ? arguments[1] : L"";
+    if (first == L"-h" || first == L"/?" || first == L"--help") {
+        print_help(first == L"--help" ? Help::Full : Help::Quick);
+        return ALL_RIGHT;
+    }
     const bool from_file = count == 2 && arguments[1][0] == L'@';
     const std::optional<Setup> setup = parse(from_file
             ? read_words(arguments[1] + 1)
@@ -440,7 +394,7 @@ int wmain(int count, wchar_t** arguments)
         return WRONG_USAGE;
     }
     if (setup->disks.empty()) {
-        wprintf(L"%s", HELP);
+        print_help(Help::Quick);
         return WRONG_USAGE;
     }
     if (!NT_SUCCESS(FspLoad(nullptr))) {
