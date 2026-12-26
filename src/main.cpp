@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <io.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cwctype>
@@ -63,6 +64,10 @@ USB stick:
 While it runs, it shows once a second what each disk does. Enter prints what
 each drive received. Type quit to end; the exit code is then 0 when every file
 is right, and 1 when one is wrong or missing.
+
+  away T:     T: is gone, as when its cable is pulled, and every call fails
+  hang T:     T: does not answer, and every call waits
+  back T:     T: works again, with the files it had
 )";
 
 bool is_drive(std::wstring_view text)
@@ -277,6 +282,23 @@ std::optional<Setup> parse(const std::vector<std::wstring>& words)
     return setup;
 }
 
+// Does a line such as `away T:`. False when it is no such line.
+bool set_link(const std::string& line, const std::vector<std::unique_ptr<Drive>>& drives)
+{
+    std::istringstream text(line);
+    std::string word;
+    std::string name;
+    text >> word >> name;
+    const std::wstring wide(name.begin(), name.end());
+    const auto drive = std::ranges::find_if(
+        drives, [&](const auto& drive) { return _wcsicmp(drive->name().c_str(), wide.c_str()) == 0; });
+    if (drive == drives.end() || (word != "away" && word != "hang" && word != "back")) {
+        return false;
+    }
+    (*drive)->set_link(word == "away" ? Link::Away : word == "hang" ? Link::Hangs : Link::Works);
+    return true;
+}
+
 } // namespace
 
 int wmain(int count, wchar_t** arguments)
@@ -338,7 +360,9 @@ int wmain(int count, wchar_t** arguments)
     };
     std::string line;
     while (std::getline(std::cin, line) && !line.starts_with("quit")) {
-        print_all();
+        if (!set_link(line, drives)) {
+            print_all();
+        }
     }
     return print_all() ? ALL_RIGHT : WRONG_FILES;
 }

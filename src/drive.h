@@ -7,6 +7,7 @@
 #include "disk.h"
 #include "tree.h"
 
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <span>
@@ -29,6 +30,15 @@ struct Damage {
     std::uint64_t offset;
 };
 
+// How a drive answers, as when its cable is pulled.
+enum class Link {
+    Works,
+    // Every call waits until the link is another one.
+    Hangs,
+    // Every call fails as Windows makes it fail.
+    Away,
+};
+
 class Drive {
 public:
     // `catalog` and `disk` must outlive it.
@@ -40,6 +50,9 @@ public:
     NTSTATUS start();
 
     const std::wstring& name() const { return name_; }
+
+    // It keeps its files whatever the link.
+    void set_link(Link link);
 
     // Makes Windows write what it still keeps in memory for the drive, so that
     // the report sees every byte that a program wrote.
@@ -58,6 +71,8 @@ private:
 
     void read(const Node* node, std::uint64_t offset, std::span<std::byte> out);
     void check(Node* node, std::uint64_t offset, std::span<const std::byte> data);
+    // Waits while the drive hangs. Then whether it answers this request.
+    NTSTATUS reach(const FSP_FSCTL_TRANSACT_REQ& request);
     // Waits as long as the disk takes for the request, which came at `came`.
     void pace(Disk::Clock::time_point came, const FSP_FSCTL_TRANSACT_REQ& request,
         const FSP_FSCTL_TRANSACT_RSP& response);
@@ -66,6 +81,10 @@ private:
     bool is_share_;
     const Catalog& catalog_;
     Disk& disk_;
+    // Guards the link.
+    std::mutex link_mutex_;
+    std::condition_variable link_changed_;
+    Link link_ = Link::Works;
     // Guards the tree and the damages.
     mutable std::mutex mutex_;
     Tree tree_;

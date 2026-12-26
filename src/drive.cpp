@@ -388,6 +388,9 @@ struct Drive::Calls {
     static NTSTATUS Enter(FSP_FILE_SYSTEM* system, FSP_FSCTL_TRANSACT_REQ* request,
         FSP_FSCTL_TRANSACT_RSP* response)
     {
+        if (const NTSTATUS result = drive(system).reach(*request); !NT_SUCCESS(result)) {
+            return result;
+        }
         came = Disk::Clock::now();
         return FspFileSystemOpEnter(system, request, response);
     }
@@ -443,6 +446,7 @@ Drive::Drive(const DriveOptions& options, const Catalog& catalog, Disk& disk)
 
 Drive::~Drive()
 {
+    set_link(Link::Works);
     if (file_system_) {
         FspFileSystemStopDispatcher(file_system_);
         FspFileSystemDelete(file_system_);
@@ -499,10 +503,24 @@ NTSTATUS Drive::start()
     return FspFileSystemStartDispatcher(file_system_, speed.limited() ? speed.at_once + 16 : 0);
 }
 
+void Drive::set_link(Link link)
+{
+    {
+        const std::lock_guard guard(link_mutex_);
+        link_ = link;
+    }
+    link_changed_.notify_all();
+}
+
 void Drive::flush()
 {
-    if (!disk_.speed().cache) {
-        return;
+    {
+        const std::lock_guard guard(link_mutex_);
+        // A drive that hangs would keep this call waiting, and the commands
+        // that end the hang come from the thread that waits here.
+        if (!disk_.speed().cache || link_ != Link::Works) {
+            return;
+        }
     }
     // WinFsp takes a flush of the root folder as one of the whole drive.
     const std::wstring root = name_ + L'\\';
@@ -513,6 +531,21 @@ void Drive::flush()
         FlushFileBuffers(folder);
         CloseHandle(folder);
     }
+}
+
+NTSTATUS Drive::reach(const FSP_FSCTL_TRANSACT_REQ& request)
+{
+    std::unique_lock lock(link_mutex_);
+    link_changed_.wait(lock, [this] { return link_ != Link::Hangs; });
+    // A server closes the files of a PC that it lost.
+    if (link_ == Link::Works || request.Kind == FspFsctlTransactCloseKind) {
+        return STATUS_SUCCESS;
+    }
+    if (!is_share_) {
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    return request.Kind == FspFsctlTransactCreateKind ? STATUS_BAD_NETWORK_PATH
+                                                      : STATUS_NETWORK_NAME_DELETED;
 }
 
 void Drive::pace(Disk::Clock::time_point came, const FSP_FSCTL_TRANSACT_REQ& request,

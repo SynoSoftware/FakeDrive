@@ -122,4 +122,22 @@ Test-Speed 'a server makes 20 folders a second' 2 ('disk', 'changes=20', $Target
 $result = Use-Drives 'disk', $Source, 'files=200', 'size=1K-3K', 'disk', 'type=network', 'cache=yes', $Target { Copy-All }
 Write-Result ($result.ExitCode -eq 0) 'a verdict at once counts what Windows still keeps in memory' `
     "exit $($result.ExitCode)`n$($result.Report)"
+
+# What `away`, `hang` and `back` do while a program works with the drive.
+$result = Use-Drives 'disk', $Source, 'files=1' {
+    $send = { param($Command) $fake.StandardInput.WriteLine("$Command $Source"); Start-Sleep -Milliseconds 200 }
+    $open = { [IO.File]::OpenHandle($one).Dispose() }
+    & $send away
+    try { & $open; $script:away = 'opens' } catch { $script:away = $_.Exception.InnerException.HResult -band 0xFFFF }
+    & $send hang
+    $reader = [PowerShell]::Create().AddScript("[IO.File]::OpenHandle('$one').Dispose()")
+    $opening = $reader.BeginInvoke()
+    $script:waits = -not $opening.AsyncWaitHandle.WaitOne(1000)
+    & $send back
+    $script:ends = $opening.AsyncWaitHandle.WaitOne(5000) -and -not $reader.HadErrors
+    & $open
+}
+# 1167 is ERROR_DEVICE_NOT_CONNECTED.
+Write-Result ($away -eq 1167 -and $waits -and $ends) 'a drive goes away, hangs and comes back' `
+    "away: $away, a call waits: $waits, it ends well: $ends"
 exit ($failed ? 1 : 0)

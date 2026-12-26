@@ -44,6 +44,19 @@ Enter prints the averages and what each drive received. `quit` ends the program,
 with exit code 0 when every file is right, and 1 when one is wrong or missing.
 Without arguments it prints all settings.
 
+Three commands break the way to a drive while a program works with it:
+
+| Command | The drive |
+| --- | --- |
+| `away T:` | is gone, as when its cable is pulled: every call fails at once |
+| `hang T:` | does not answer: every call waits for the next command |
+| `back T:` | works again, with the files that it had |
+
+A letter that is away answers "the device is not connected". A share answers
+"the network path was not found" to an open, and "the network name is no longer
+available" to every other call. Windows cannot cancel a call to a drive that
+hangs, so a program that tries to waits too.
+
 ## Speed
 
 Each `disk` has a speed, which all drives on it share, as two partitions do. It
@@ -140,8 +153,8 @@ because a program can do that on purpose.
 
 ## What it does not do yet
 
-- Faults on command: a drive that goes away, hangs or locks a file. A full drive
-  works already: give it a small `capacity`.
+- Lock a file on command. A full drive works already: give it a small
+  `capacity`.
 - Links, sparse files and alternate data streams.
 
 Windows cannot ask a WinFsp drive which disk it is on and of which kind. So
