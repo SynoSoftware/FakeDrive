@@ -2,6 +2,8 @@
 // follows from its number, so millions of them need no list.
 #pragma once
 
+#include "format.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -15,11 +17,13 @@ struct FileSet {
     std::uint32_t folders = 0;
     std::uint64_t smallest = 4096;
     std::uint64_t largest = 4096;
+    // The file system of the drive that offers it.
+    Format format;
 
     bool holds(std::uint32_t number) const { return number - first < files; }
     std::uint64_t size(std::uint32_t number) const;
     std::wstring name(std::uint32_t number) const;
-    // Its date modified, as a FILETIME.
+    // Its date modified, as a FILETIME, as its drive keeps it.
     std::uint64_t written(std::uint32_t number) const;
     // The index of the folder that holds it. Only with `folders`.
     std::uint32_t folder(std::uint32_t number) const { return (number - first) % folders; }

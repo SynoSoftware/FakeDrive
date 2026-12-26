@@ -81,6 +81,7 @@ bool report(const Drive& drive, const Catalog& catalog)
     unsigned long long right = 0;
     unsigned long long bytes = 0;
     std::vector<bool> arrived(catalog.end());
+    const Format& format = drive.format();
     each_file(drive.tree().root(), [&](const Node& file) {
         if (!file.received) {
             return;
@@ -107,7 +108,8 @@ bool report(const Drive& drive, const Catalog& catalog)
         if (file.name != set->name(file.number)) {
             renamed.add(Tree::path(&file) + L" is " + set->name(file.number));
         }
-        if (file.written != set->written(file.number)) {
+        // The date of the original, as this drive can keep it.
+        if (format.written(file.written) != format.written(set->written(file.number))) {
             redated.add(Tree::path(&file));
         }
     });

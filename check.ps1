@@ -118,6 +118,28 @@ Test-Speed 'a server makes 20 folders a second' 2 ('disk', 'changes=20', $Target
     foreach ($i in 1..40) { [IO.Directory]::CreateDirectory("$Target\$i") }
 }
 
+# What a drive is like: its file system and its lock.
+$stick = 'disk', $Source, 'files=20', 'disk', 'profile=usb-stick', $Target
+$result = Use-Drives $stick {
+    Copy-All
+    $script:uneven = @(Get-ChildItem "$Target\" -File | Where-Object { $_.LastWriteTimeUtc.Ticks % 20000000 }).Count
+    $script:format = [IO.DriveInfo]::new($Target).DriveFormat
+}
+Write-Result ($result.ExitCode -eq 0 -and $uneven -eq 0 -and $format -eq 'FAT32') `
+    'a USB stick is FAT32 and keeps dates of even seconds' "exit $($result.ExitCode), $uneven uneven dates, $format"
+$result = Use-Drives $stick {
+    $stream = [IO.File]::Create("$Target\large")
+    try { $stream.SetLength(4GB); $script:refused = $false } catch { $script:refused = $true }
+    $stream.Close()
+    Remove-Item "$Target\large"
+}
+Write-Result $refused 'FAT32 refuses a file of 4 GiB' ''
+$result = Use-Drives 'disk', $Source, 'files=3', 'protected=yes' {
+    $script:refused = 0
+    try { Set-Content "$Source\new" 'x' -ErrorAction Stop } catch { $script:refused++ }
+    try { Remove-Item "$Source\file00000001.bin" -ErrorAction Stop } catch { $script:refused++ }
+}
+Write-Result ($refused -eq 2) 'a write-protected drive refuses a new file and a delete' "$refused of 2 refused"
 # robocopy ends while Windows still keeps the small files in memory.
 $result = Use-Drives 'disk', $Source, 'files=200', 'size=1K-3K', 'disk', 'type=network', 'cache=yes', $Target { Copy-All }
 Write-Result ($result.ExitCode -eq 0) 'a verdict at once counts what Windows still keeps in memory' `

@@ -6,8 +6,6 @@
 
 namespace {
 
-constexpr std::uint64_t CLUSTER = 4096;
-
 bool less(std::wstring_view a, std::wstring_view b)
 {
     return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(),
@@ -46,8 +44,10 @@ std::uint64_t now()
     return std::uint64_t{time.dwHighDateTime} << 32 | time.dwLowDateTime;
 }
 
-Tree::Tree(std::uint64_t capacity, Security rights)
+Tree::Tree(std::uint64_t capacity, const Format& format, Security rights)
     : capacity_(capacity)
+    , cluster_(format.cluster(capacity))
+    , largest_file_(format.largest_file())
     , last_rights_(std::move(rights))
 {
     root_ = new Node;
@@ -188,6 +188,9 @@ void Tree::remove(Node* node)
 
 bool Tree::resize(Node* node, std::uint64_t size)
 {
+    if (size > largest_file_) {
+        return false;
+    }
     const std::uint64_t before = allocated(node->size);
     const std::uint64_t after = allocated(size);
     // A deleted file that is still open no longer counts.
@@ -233,9 +236,9 @@ std::wstring Tree::path(const Node* node)
     return path.empty() ? L"\\" : path;
 }
 
-std::uint64_t Tree::allocated(std::uint64_t size)
+std::uint64_t Tree::allocated(std::uint64_t size) const
 {
-    return (size + CLUSTER - 1) / CLUSTER * CLUSTER;
+    return (size + cluster_ - 1) / cluster_ * cluster_;
 }
 
 void each_file(const Node* folder, const std::function<void(const Node&)>& visit)

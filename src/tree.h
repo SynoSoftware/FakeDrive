@@ -60,7 +60,7 @@ struct Node {
 
 class Tree {
 public:
-    Tree(std::uint64_t capacity, Security rights);
+    Tree(std::uint64_t capacity, const Format& format, Security rights);
     Tree(const Tree&) = delete;
     Tree& operator=(const Tree&) = delete;
 
@@ -71,6 +71,8 @@ public:
     const Node* root() const { return root_; }
     std::uint64_t capacity() const { return capacity_; }
     std::uint64_t free() const { return capacity_ - used_; }
+    std::uint32_t cluster() const { return cluster_; }
+    std::uint64_t largest_file() const { return largest_file_; }
 
     // The entry at `path`, which starts with a backslash.
     NTSTATUS find(std::wstring_view path, Node*& found) const;
@@ -79,7 +81,8 @@ public:
     // Takes `node` out of the tree. It lives on while it is open.
     void remove(Node* node);
 
-    // Sets the size of a file. False when the drive is full.
+    // Sets the size of a file. False when the drive is full, or the size is
+    // more than its file system allows: Windows calls both a full disk.
     bool resize(Node* node, std::uint64_t size);
 
     void open(Node* node) { ++node->references; }
@@ -88,13 +91,16 @@ public:
     Security share(PSECURITY_DESCRIPTOR rights);
 
     static std::wstring path(const Node* node);
-    static std::uint64_t allocated(std::uint64_t size);
+    // The room that a file of `size` bytes takes.
+    std::uint64_t allocated(std::uint64_t size) const;
 
 private:
     Node* add(Node* parent, std::wstring name, bool folder);
 
     Node* root_;
     std::uint64_t capacity_;
+    std::uint32_t cluster_;
+    std::uint64_t largest_file_;
     std::uint64_t used_ = 0;
     std::uint64_t next_index_ = 1;
     Security last_rights_;

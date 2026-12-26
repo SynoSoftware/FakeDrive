@@ -1,6 +1,7 @@
 // fakedrive: drives that hold no data. See README.md.
 
 #include "drive.h"
+#include "profile.h"
 #include "report.h"
 #include "view.h"
 
@@ -32,6 +33,13 @@ constexpr const wchar_t* HELP = LR"(Fake drives: files whose bytes are calculate
 A drive is a free letter such as S:, or a share such as \\fake\share. All
 drives after one "disk" are on that disk and share its speed. A settings file
 holds the same words, on as many lines as you like; # starts a comment.
+With \\.\S: the Mount Manager of Windows gives the letter. That needs an
+administrator, and gives the drive a volume name, as a real drive has.
+
+A whole drive of a usual kind, after "disk":
+  profile=usb-stick the speed, file system, size and label of an nvme, ssd, hdd,
+                    portable-hdd, portable-ssd, usb-stick, sd-card, nas or
+                    remote-share; the settings after it change them
 
 Speed, after "disk". Without it, a disk is as fast as the PC:
   type=ssd          the usual speed of an ssd (SATA), nvme, usb, hdd or network;
@@ -54,7 +62,15 @@ Files, after a drive:
   files=3000000     offer this many files to copy
   size=4K           the size of each, or a range such as 1K-64K
   folders=1000      spread them over this many folders
+
+The drive itself, after its name:
+  format=fat32      its file system: ntfs, fat32 or exfat. It decides the largest
+                    file, how exact the dates are and the size of a cluster
   capacity=1T       the size of the drive
+  label=BACKUP      its name in Windows
+  protected=yes     it refuses every change, as a card with its lock switch set
+  file_index=no     it gives every file the number 0, as some drives made by
+                    programs do, so a program cannot tell two files apart by it
 
 Sizes take K, M, G or T. Example: 100000 files on an SSD with two drives, and a
 USB stick:
@@ -177,10 +193,24 @@ bool apply_speed(std::wstring_view key, std::wstring_view value, Speed& speed)
 
 // Applies the setting `key` to `drive`. False when it is no such setting, or
 // when `value` is wrong.
-bool apply_files(std::wstring_view key, std::wstring_view value, DriveOptions& drive)
+bool apply_drive(std::wstring_view key, std::wstring_view value, DriveOptions& drive)
 {
     if (key == L"size") {
         return apply_size(value, drive.files);
+    }
+    if (key == L"format") {
+        const auto format = format_of(value);
+        drive.format = format.value_or(drive.format);
+        return format.has_value();
+    }
+    if (key == L"label") {
+        drive.label = value;
+        return !value.empty();
+    }
+    if (key == L"protected" || key == L"file_index") {
+        bool& setting = key == L"protected" ? drive.write_protected : drive.file_index;
+        setting = value == L"yes";
+        return value == L"yes" || value == L"no";
     }
     const auto amount = parse_number(value);
     constexpr std::uint64_t most_entries = 100'000'000;
@@ -198,6 +228,8 @@ bool apply_files(std::wstring_view key, std::wstring_view value, DriveOptions& d
 
 struct DiskOptions {
     Speed speed;
+    // What each of its drives is like before its own settings.
+    DriveOptions usual;
     std::vector<DriveOptions> drives;
 
     std::wstring names() const
@@ -228,7 +260,7 @@ bool add_word(std::wstring_view word, Setup& setup)
     }
     DiskOptions& disk = setup.disks.back();
     if (is_drive(word)) {
-        disk.drives.emplace_back().name = word;
+        disk.drives.emplace_back(disk.usual).name = word;
         return true;
     }
     const std::size_t equals = word.find(L'=');
@@ -237,8 +269,18 @@ bool add_word(std::wstring_view word, Setup& setup)
     }
     const std::wstring_view key = word.substr(0, equals);
     const std::wstring_view value = word.substr(equals + 1);
-    return disk.drives.empty() ? apply_speed(key, value, disk.speed)
-                               : apply_files(key, value, disk.drives.back());
+    if (!disk.drives.empty()) {
+        return apply_drive(key, value, disk.drives.back());
+    }
+    if (key == L"profile") {
+        const auto profile = profile_of(value);
+        if (profile) {
+            disk.speed = profile->speed;
+            disk.usual = profile->drive;
+        }
+        return profile.has_value();
+    }
+    return apply_speed(key, value, disk.speed);
 }
 
 // The words of a settings file. Empty when it cannot be read.
@@ -260,6 +302,19 @@ std::vector<std::wstring> read_words(const wchar_t* path)
     return words;
 }
 
+// Whether the file system of `drive` can hold the largest file of `files`.
+// When not, it says so.
+bool fits(const DriveOptions& drive, const FileSet& files)
+{
+    const std::uint64_t limit = drive.format.largest_file();
+    if (files.files == 0 || files.largest <= limit) {
+        return true;
+    }
+    fwprintf(stderr, L"fakedrive: a file on %s can have %llu bytes at most, because it is %s\n",
+        drive.name.c_str(), static_cast<unsigned long long>(limit), drive.format.name());
+    return false;
+}
+
 // Empty when a word is wrong, which it then names.
 std::optional<Setup> parse(const std::vector<std::wstring>& words)
 {
@@ -276,6 +331,10 @@ std::optional<Setup> parse(const std::vector<std::wstring>& words)
             return std::nullopt;
         }
         for (DriveOptions& drive : disk.drives) {
+            if (!fits(drive, drive.files)) {
+                return std::nullopt;
+            }
+            drive.files.format = drive.format;
             drive.files = setup.catalog.add(drive.files);
         }
     }
@@ -331,7 +390,11 @@ int wmain(int count, wchar_t** arguments)
         for (const DriveOptions& drive : options.drives) {
             drives.push_back(std::make_unique<Drive>(drive, setup->catalog, *disks.back()));
             if (const NTSTATUS result = drives.back()->start(); !NT_SUCCESS(result)) {
-                fwprintf(stderr, L"fakedrive: cannot start %s, is its name in use? Error %08x\n",
+                fwprintf(stderr,
+                    result == STATUS_ACCESS_DENIED
+                        ? L"fakedrive: Windows does not allow %s. A name such as \\\\.\\S: needs "
+                          L"a window that runs as administrator. Error %08x\n"
+                        : L"fakedrive: cannot start %s, is its name in use? Error %08x\n",
                     drive.name.c_str(), static_cast<unsigned>(result));
                 return NOT_STARTED;
             }
@@ -339,6 +402,16 @@ int wmain(int count, wchar_t** arguments)
     }
     View view(disks);
     view.print_settings();
+    for (const DiskOptions& options : setup->disks) {
+        for (const DriveOptions& drive : options.drives) {
+            const bool in_mb = drive.capacity < (std::uint64_t{1} << 30);
+            wprintf(L"%-16s  %s, %llu %s, \"%s\"%s%s\n", drive.name.c_str(), drive.format.name(),
+                static_cast<unsigned long long>(drive.capacity >> (in_mb ? 20 : 30)),
+                in_mb ? L"MB" : L"GB", drive.label.c_str(),
+                drive.write_protected ? L", write-protected" : L"",
+                drive.file_index ? L"" : L", no file index");
+        }
+    }
     wprintf(L"Ready. Enter shows what arrived, quit ends.\n\n");
     fflush(stdout);
     view.start();

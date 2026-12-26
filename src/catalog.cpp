@@ -10,7 +10,7 @@ namespace {
 constexpr std::uint64_t FIRST_DAY = 132'223'104'000'000'000;
 constexpr std::uint64_t SECOND = 10'000'000;
 
-// Spreads the sizes, always in the same way.
+// Spreads sizes and dates, always in the same way.
 std::uint64_t scatter(std::uint64_t x)
 {
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9;
@@ -32,7 +32,10 @@ std::wstring FileSet::name(std::uint32_t number) const
 
 std::uint64_t FileSet::written(std::uint32_t number) const
 {
-    return FIRST_DAY + number * SECOND;
+    // A part of a second too, as the files of a real drive have, so that a
+    // file system with less exact dates changes them.
+    return format.written(
+        FIRST_DAY + number * SECOND + scatter(~std::uint64_t{number}) % SECOND);
 }
 
 const FileSet& Catalog::add(FileSet set)

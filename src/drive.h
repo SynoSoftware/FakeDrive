@@ -15,13 +15,21 @@
 #include <vector>
 
 struct DriveOptions {
-    // A letter such as `T:`, or a share such as `\\fake\share`.
+    // A letter such as `T:`, a share such as `\\fake\share`, or `\\.\T:` for a
+    // letter that the Mount Manager of Windows gives.
     std::wstring name;
     std::uint64_t capacity = std::uint64_t{1} << 40;
+    Format format;
+    std::wstring label = L"Fake drive";
+    // It refuses every change, as a card with its lock switch set does.
+    bool write_protected = false;
+    // Each file has a number of its own on the drive. Without it every file
+    // has the number 0, as on some drives that programs make.
+    bool file_index = true;
     // The files that it offers.
     FileSet files;
 
-    bool is_share() const { return name.starts_with(L"\\\\"); }
+    bool is_share() const { return name.starts_with(L"\\\\") && !name.starts_with(L"\\\\.\\"); }
 };
 
 // Bytes that belong to no file of the catalog, or not to that place.
@@ -50,6 +58,7 @@ public:
     NTSTATUS start();
 
     const std::wstring& name() const { return name_; }
+    const Format& format() const { return format_; }
 
     // It keeps its files whatever the link.
     void set_link(Link link);
@@ -76,9 +85,18 @@ private:
     // Waits as long as the disk takes for the request, which came at `came`.
     void pace(Disk::Clock::time_point came, const FSP_FSCTL_TRANSACT_REQ& request,
         const FSP_FSCTL_TRANSACT_RSP& response);
+    // Whether the request would change a drive that is write-protected.
+    bool refuses(const FSP_FSCTL_TRANSACT_REQ& request) const;
+    // What Windows gets to know of `node`, as the file system keeps it.
+    void describe(const Node* node, FSP_FSCTL_FILE_INFO* info) const;
+    void describe_opened(const Node* node, FSP_FSCTL_FILE_INFO* info) const;
 
     std::wstring name_;
     bool is_share_;
+    const Format format_;
+    const std::wstring label_;
+    const bool write_protected_;
+    const bool file_index_;
     const Catalog& catalog_;
     Disk& disk_;
     // Guards the link.

@@ -12,7 +12,6 @@
 namespace {
 
 constexpr UINT16 SECTOR = 512;
-constexpr UINT16 SECTORS_PER_CLUSTER = 8;
 constexpr UINT16 LONGEST_NAME = 255;
 constexpr std::size_t LISTED_DAMAGES = 20;
 
@@ -31,33 +30,6 @@ Security open_to_all()
     return copy;
 }
 
-void describe(const Node* node, FSP_FSCTL_FILE_INFO* info)
-{
-    *info = {};
-    info->FileAttributes = node->attributes;
-    info->AllocationSize = Tree::allocated(node->size);
-    info->FileSize = node->size;
-    info->CreationTime = node->created;
-    info->LastAccessTime = node->accessed;
-    info->LastWriteTime = node->written;
-    info->ChangeTime = node->changed;
-    info->IndexNumber = node->index;
-}
-
-// Tells Windows the name as the drive holds it, which can differ from the
-// asked one in its case.
-void describe_opened(const Node* node, FSP_FSCTL_FILE_INFO* info)
-{
-    describe(node, info);
-    FSP_FSCTL_OPEN_FILE_INFO* opened = FspFileSystemGetOpenFileInfo(info);
-    const std::wstring path = Tree::path(node);
-    const std::size_t size = path.size() * sizeof(WCHAR);
-    if (size <= opened->NormalizedNameSize) {
-        std::memcpy(opened->NormalizedName, path.data(), size);
-        opened->NormalizedNameSize = static_cast<UINT16>(size);
-    }
-}
-
 NTSTATUS copy_rights(const Node* node, PSECURITY_DESCRIPTOR out, SIZE_T* size)
 {
     const std::vector<std::byte>& rights = *node->security;
@@ -72,19 +44,36 @@ NTSTATUS copy_rights(const Node* node, PSECURITY_DESCRIPTOR out, SIZE_T* size)
     return STATUS_SUCCESS;
 }
 
-bool list(const Node* node, std::wstring_view name, PVOID buffer, ULONG length, PULONG used)
+} // namespace
+
+void Drive::describe(const Node* node, FSP_FSCTL_FILE_INFO* info) const
 {
-    alignas(FSP_FSCTL_DIR_INFO)
-        std::byte entry[sizeof(FSP_FSCTL_DIR_INFO) + LONGEST_NAME * sizeof(WCHAR)] = {};
-    auto* info = reinterpret_cast<FSP_FSCTL_DIR_INFO*>(entry);
-    const std::size_t size = name.size() * sizeof(WCHAR);
-    info->Size = static_cast<UINT16>(sizeof(FSP_FSCTL_DIR_INFO) + size);
-    describe(node, &info->FileInfo);
-    std::memcpy(entry + sizeof(FSP_FSCTL_DIR_INFO), name.data(), size);
-    return FspFileSystemAddDirInfo(info, buffer, length, used);
+    *info = {};
+    info->FileAttributes = node->attributes;
+    info->AllocationSize = tree_.allocated(node->size);
+    info->FileSize = node->size;
+    info->CreationTime = format_.created(node->created);
+    info->LastAccessTime = format_.accessed(node->accessed);
+    info->LastWriteTime = format_.written(node->written);
+    // FAT32 and exFAT keep no time of the last change, so theirs is no more
+    // exact than the date modified.
+    info->ChangeTime = format_.written(node->changed);
+    info->IndexNumber = file_index_ ? node->index : 0;
 }
 
-} // namespace
+// Tells Windows the name as the drive holds it, which can differ from the
+// asked one in its case.
+void Drive::describe_opened(const Node* node, FSP_FSCTL_FILE_INFO* info) const
+{
+    describe(node, info);
+    FSP_FSCTL_OPEN_FILE_INFO* opened = FspFileSystemGetOpenFileInfo(info);
+    const std::wstring path = Tree::path(node);
+    const std::size_t size = path.size() * sizeof(WCHAR);
+    if (size <= opened->NormalizedNameSize) {
+        std::memcpy(opened->NormalizedName, path.data(), size);
+        opened->NormalizedNameSize = static_cast<UINT16>(size);
+    }
+}
 
 // The calls of WinFsp. The file context of each is its node, which `Open` and
 // `Create` keep alive until `Close`.
@@ -92,15 +81,28 @@ struct Drive::Calls {
     static Drive& drive(FSP_FILE_SYSTEM* system) { return *static_cast<Drive*>(system->UserContext); }
     static Node* node(PVOID context) { return static_cast<Node*>(context); }
 
+    static bool list(const Drive& self, const Node* node, std::wstring_view name, PVOID buffer,
+        ULONG length, PULONG used)
+    {
+        alignas(FSP_FSCTL_DIR_INFO)
+            std::byte entry[sizeof(FSP_FSCTL_DIR_INFO) + LONGEST_NAME * sizeof(WCHAR)] = {};
+        auto* info = reinterpret_cast<FSP_FSCTL_DIR_INFO*>(entry);
+        const std::size_t size = name.size() * sizeof(WCHAR);
+        info->Size = static_cast<UINT16>(sizeof(FSP_FSCTL_DIR_INFO) + size);
+        self.describe(node, &info->FileInfo);
+        std::memcpy(entry + sizeof(FSP_FSCTL_DIR_INFO), name.data(), size);
+        return FspFileSystemAddDirInfo(info, buffer, length, used);
+    }
+
     static NTSTATUS GetVolumeInfo(FSP_FILE_SYSTEM* system, FSP_FSCTL_VOLUME_INFO* info)
     {
-        constexpr std::wstring_view label = L"Fake drive";
         Drive& self = drive(system);
         const std::lock_guard guard(self.mutex_);
         info->TotalSize = self.tree_.capacity();
         info->FreeSize = self.tree_.free();
-        info->VolumeLabelLength = static_cast<UINT16>(label.size() * sizeof(WCHAR));
-        std::memcpy(info->VolumeLabel, label.data(), info->VolumeLabelLength);
+        const std::size_t length = (std::min)(self.label_.size(), std::size(info->VolumeLabel));
+        info->VolumeLabelLength = static_cast<UINT16>(length * sizeof(WCHAR));
+        std::memcpy(info->VolumeLabel, self.label_.data(), info->VolumeLabelLength);
         return STATUS_SUCCESS;
     }
 
@@ -125,7 +127,14 @@ struct Drive::Calls {
     {
         Drive& self = drive(system);
         const bool folder = (options & FILE_DIRECTORY_FILE) != 0;
+        if (self.write_protected_) {
+            return STATUS_MEDIA_WRITE_PROTECTED;
+        }
         const std::lock_guard guard(self.mutex_);
+        // FAT32 answers so to a new file that is to be larger than it allows.
+        if (!folder && allocation > self.tree_.largest_file()) {
+            return STATUS_INVALID_PARAMETER;
+        }
         if (!folder && allocation > self.tree_.free()) {
             return STATUS_DISK_FULL;
         }
@@ -139,7 +148,7 @@ struct Drive::Calls {
         }
         self.tree_.open(created);
         *context = created;
-        describe_opened(created, info);
+        self.describe_opened(created, info);
         return STATUS_SUCCESS;
     }
 
@@ -154,7 +163,7 @@ struct Drive::Calls {
         }
         self.tree_.open(found);
         *context = found;
-        describe_opened(found, info);
+        self.describe_opened(found, info);
         return STATUS_SUCCESS;
     }
 
@@ -172,7 +181,7 @@ struct Drive::Calls {
         file->attributes = replace ? attributes : file->attributes | attributes;
         file->received = true;
         file->accessed = file->written = file->changed = now();
-        describe(file, info);
+        self.describe(file, info);
         return STATUS_SUCCESS;
     }
 
@@ -236,7 +245,7 @@ struct Drive::Calls {
             if (constrained) {
                 // A write of the cache, which must not make the file longer.
                 if (offset >= file->size) {
-                    describe(file, info);
+                    self.describe(file, info);
                     return STATUS_SUCCESS;
                 }
                 length = static_cast<ULONG>((std::min)(std::uint64_t{length}, file->size - offset));
@@ -252,7 +261,7 @@ struct Drive::Calls {
         self.check(file, offset, {static_cast<const std::byte*>(buffer), length});
         *written = length;
         const std::lock_guard guard(self.mutex_);
-        describe(file, info);
+        self.describe(file, info);
         return STATUS_SUCCESS;
     }
 
@@ -264,15 +273,17 @@ struct Drive::Calls {
 
     static NTSTATUS GetFileInfo(FSP_FILE_SYSTEM* system, PVOID context, FSP_FSCTL_FILE_INFO* info)
     {
-        const std::lock_guard guard(drive(system).mutex_);
-        describe(node(context), info);
+        const Drive& self = drive(system);
+        const std::lock_guard guard(self.mutex_);
+        self.describe(node(context), info);
         return STATUS_SUCCESS;
     }
 
     static NTSTATUS SetBasicInfo(FSP_FILE_SYSTEM* system, PVOID context, UINT32 attributes,
         UINT64 created, UINT64 accessed, UINT64 written, UINT64 changed, FSP_FSCTL_FILE_INFO* info)
     {
-        const std::lock_guard guard(drive(system).mutex_);
+        const Drive& self = drive(system);
+        const std::lock_guard guard(self.mutex_);
         Node* entry = node(context);
         if (attributes != INVALID_FILE_ATTRIBUTES) {
             entry->attributes = attributes;
@@ -282,7 +293,7 @@ struct Drive::Calls {
         entry->accessed = accessed ? accessed : entry->accessed;
         entry->written = written ? written : entry->written;
         entry->changed = changed ? changed : entry->changed;
-        describe(entry, info);
+        self.describe(entry, info);
         return STATUS_SUCCESS;
     }
 
@@ -295,14 +306,15 @@ struct Drive::Calls {
         // The room set aside for a file is only checked, not kept for it, so
         // it changes a file only when it cuts it.
         if (allocation && size >= file->size) {
-            const std::uint64_t more = Tree::allocated(size) - Tree::allocated(file->size);
-            if (more > self.tree_.free()) {
+            const std::uint64_t more
+                = self.tree_.allocated(size) - self.tree_.allocated(file->size);
+            if (size > self.tree_.largest_file() || more > self.tree_.free()) {
                 return STATUS_DISK_FULL;
             }
         } else if (!self.tree_.resize(file, size)) {
             return STATUS_DISK_FULL;
         }
-        describe(file, info);
+        self.describe(file, info);
         return STATUS_SUCCESS;
     }
 
@@ -361,11 +373,11 @@ struct Drive::Calls {
         // success, and Windows asks for the next one.
         std::wstring_view after = marker ? marker : L"";
         if (folder->parent) {
-            if (after.empty() && !list(folder, L".", buffer, length, used)) {
+            if (after.empty() && !list(self, folder, L".", buffer, length, used)) {
                 return STATUS_SUCCESS;
             }
             if (after.empty() || after == L".") {
-                if (!list(folder->parent, L"..", buffer, length, used)) {
+                if (!list(self, folder->parent, L"..", buffer, length, used)) {
                     return STATUS_SUCCESS;
                 }
                 after = {};
@@ -376,7 +388,7 @@ struct Drive::Calls {
         const Children& children = *folder->children;
         auto child = after.empty() ? children.begin() : children.upper_bound(after);
         for (; child != children.end(); ++child) {
-            if (!list(*child, (*child)->name, buffer, length, used)) {
+            if (!list(self, *child, (*child)->name, buffer, length, used)) {
                 return STATUS_SUCCESS;
             }
         }
@@ -390,6 +402,9 @@ struct Drive::Calls {
     {
         if (const NTSTATUS result = drive(system).reach(*request); !NT_SUCCESS(result)) {
             return result;
+        }
+        if (drive(system).refuses(*request)) {
+            return STATUS_MEDIA_WRITE_PROTECTED;
         }
         came = Disk::Clock::now();
         return FspFileSystemOpEnter(system, request, response);
@@ -437,9 +452,13 @@ const FSP_FILE_SYSTEM_INTERFACE Drive::Calls::table = {
 Drive::Drive(const DriveOptions& options, const Catalog& catalog, Disk& disk)
     : name_(options.name)
     , is_share_(options.is_share())
+    , format_(options.format)
+    , label_(options.label)
+    , write_protected_(options.write_protected)
+    , file_index_(options.file_index)
     , catalog_(catalog)
     , disk_(disk)
-    , tree_(options.capacity, open_to_all())
+    , tree_(options.capacity, options.format, open_to_all())
 {
     tree_.offer(options.files);
 }
@@ -458,7 +477,7 @@ NTSTATUS Drive::start()
     FSP_FSCTL_VOLUME_PARAMS volume = {};
     volume.Version = sizeof volume;
     volume.SectorSize = SECTOR;
-    volume.SectorsPerAllocationUnit = SECTORS_PER_CLUSTER;
+    volume.SectorsPerAllocationUnit = static_cast<UINT16>(tree_.cluster() / SECTOR);
     volume.MaxComponentLength = LONGEST_NAME;
     volume.VolumeCreationTime = now();
     // Two drives must differ, because programs tell volumes apart by it.
@@ -467,12 +486,13 @@ NTSTATUS Drive::start()
     volume.FileInfoTimeout = disk_.speed().cache ? static_cast<UINT32>(-1) : 1000;
     volume.CasePreservedNames = 1;
     volume.UnicodeOnDisk = 1;
-    volume.PersistentAcls = 1;
+    volume.PersistentAcls = format_.keeps_rights();
+    volume.ReadOnlyVolume = write_protected_;
     volume.PostCleanupWhenModifiedOnly = 1;
-    volume.PostDispositionWhenNecessaryOnly = 1;
-    volume.SupportsPosixUnlinkRename = 1;
-    // Not NTFS, so that no program reads the drive as an NTFS disk.
-    wcscpy_s(volume.FileSystemName, L"FAKEDRIVE");
+    // A write-protected drive must get every delete, to refuse it.
+    volume.PostDispositionWhenNecessaryOnly = !write_protected_;
+    volume.SupportsPosixUnlinkRename = format_.has_posix_delete();
+    wcscpy_s(volume.FileSystemName, format_.name());
     if (is_share_) {
         // WinFsp wants the name with one backslash in front.
         if (name_.size() > std::size(volume.Prefix)) {
@@ -546,6 +566,27 @@ NTSTATUS Drive::reach(const FSP_FSCTL_TRANSACT_REQ& request)
     }
     return request.Kind == FspFsctlTransactCreateKind ? STATUS_BAD_NETWORK_PATH
                                                       : STATUS_NETWORK_NAME_DELETED;
+}
+
+bool Drive::refuses(const FSP_FSCTL_TRANSACT_REQ& request) const
+{
+    if (!write_protected_) {
+        return false;
+    }
+    switch (request.Kind) {
+    case FspFsctlTransactCreateKind:
+        // `Create` refuses a new file, which only it can tell from an open.
+        return (request.Req.Create.CreateOptions & FILE_DELETE_ON_CLOSE) != 0;
+    case FspFsctlTransactOverwriteKind:
+    case FspFsctlTransactWriteKind:
+    case FspFsctlTransactSetInformationKind:
+    case FspFsctlTransactSetEaKind:
+    case FspFsctlTransactSetVolumeInformationKind:
+    case FspFsctlTransactSetSecurityKind:
+        return true;
+    default:
+        return false;
+    }
 }
 
 void Drive::pace(Disk::Clock::time_point came, const FSP_FSCTL_TRANSACT_REQ& request,
