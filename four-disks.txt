@@ -1,0 +1,16 @@
+# Four physical disks. The drives of one disk share its speed.
+# Start with: build\fakedrive.exe @four-disks.txt
+
+disk type=ssd
+    L: files=20000 size=16K-1M folders=200
+    M:
+
+disk type=ssd
+    N:
+
+disk type=hdd
+    O: files=50 size=20M
+    P:
+
+disk type=usb
+    Q:
