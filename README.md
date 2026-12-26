@@ -1,34 +1,144 @@
 # FakeDrive
 
-Windows drives that hold no data, to test a program that copies, moves or
-deletes files. A test with 3 million files or with 10 TB then writes nothing to
-a real drive.
+**Test your copy program with 3 million files, a slow USB stick and a cable
+pulled in the middle of the copy. Nothing is written to a real disk.**
 
-- **Reading:** the bytes of each file are calculated.
-- **Writing:** each byte is checked and thrown away. A drive keeps only the
-  names, sizes and dates, and which parts of a file are right.
+A program that copies, moves or synchronizes files is hard to test well:
 
-## Use
+- **The test data comes first.** Three million files must be written to a disk
+  that can hold them, before the first test runs.
+- **The result needs a check.** To know that every byte arrived, you compare
+  every file again after the copy.
+- **Your users have drives that you do not have:** a FAT32 stick, an SD card, a
+  NAS behind a slow line.
+- **A fault happens once.** A cable that is pulled in the middle of a copy is
+  hard to pull at the same moment again.
 
-Install [WinFsp](https://winfsp.dev) with its **Core** and **Developer** parts.
-Visual Studio must have the C++ compiler.
+FakeDrive puts drives into Windows that hold no data. Your program sees
+ordinary drive letters and shares with files on them, and copies as it always
+does. FakeDrive calculates the bytes of a file when a program reads it, and
+checks each byte when a program writes it. So 3 million files are ready 6
+seconds after the start, and at the end FakeDrive names every file that did not
+arrive right.
 
-```powershell
-pwsh ./build.ps1
-pwsh ./check.ps1
+It was built to test the copy engine of
+[gozler](https://github.com/SynoSoftware/gozler).
+
+## What a test looks like
+
+```text
+> fakedrive disk S: files=1000 size=1K-64K folders=10 T:
+Ready. Enter shows what arrived, quit ends.
+
+      (your program copies S: to T:)
+
+> quit
+S: received 0 files, 0 bytes: 0 right
+T: received 999 files, 33714554 bytes: 998 right
+  1 with another size than their original
+      \folder000005\file00000016.bin
+  1 did not arrive
+      file00000004.bin
+  1 with another date than their original
+      \folder000005\file00000016.bin
 ```
 
-`check.ps1` copies between two fake drives with robocopy, breaks the copy in
-three ways, and expects each to be seen. Then it measures the speeds it set, and
-checks a FAT32 drive, a write-protected one and a pair to bring in step.
+For this run, one copy was deleted and one was cut short by a byte after
+robocopy ended, to show what a fault looks like. FakeDrive names both files and
+ends with exit code 1. When every file is right, the exit code is 0, so a test
+script needs no comparison of its own.
+
+## What you can test
+
+| To test | With real drives | With FakeDrive |
+| --- | --- | --- |
+| 3 million files | write them to a disk first | `files=3000000` |
+| That every byte arrived | compare all files again after the copy | the verdict, and exit code 0 or 1 |
+| A USB stick, an SD card, a hard disk, an SSD, a NAS | have one of each | `profile=usb-stick` and 8 more, each with its speed |
+| The 4 GiB limit and the 2-second dates of FAT32 | format a stick | `format=fat32` |
+| A cable that is pulled in the middle of a copy | pull it, in every run | type `away T:` |
+| A drive that stops answering | find a disk that fails | type `hang T:` |
+| A full drive, and a write-protected one | fill one, and find a card with a lock switch | `capacity=50M`, `protected=yes` |
+| Two drives that are nearly in step, for a sync | prepare both before every run | `like=S: missing=5% outdated=5%` |
+
+The numbers behind the first row, measured on a laptop with a 15 W processor:
+`files=3000000 folders=1000` was ready after 6.1 seconds and took 927 MB of
+memory.
+
+## Try it
+
+FakeDrive is one program of 600 KB for 64-bit Windows. It needs
+[WinFsp](https://winfsp.dev), the driver that lets a program be a drive.
+
+1. **Install WinFsp.** It asks for administrator rights once.
+
+   ```powershell
+   winget install WinFsp.WinFsp
+   ```
+
+2. **Download FakeDrive.** Take the zip from the
+   [latest release](https://github.com/SynoSoftware/FakeDrive/releases/latest)
+   and unpack it to any folder.
+
+3. **Start two drives,** from that folder. S: offers 1,000 files of 1 to 64 KB,
+   and T: is empty.
+
+   ```powershell
+   .\fakedrive.exe disk S: files=1000 size=1K-64K T:
+   ```
+
+4. **Copy with the program that you test.** Here that is robocopy, in a second
+   window.
+
+   ```powershell
+   robocopy S:\ T:\ /e
+   ```
+
+5. **Type `quit` in the first window.** FakeDrive prints what each drive
+   received, and ends with exit code 0 because every file is right.
+
+   ```text
+   S: received 0 files, 0 bytes: 0 right
+   T: received 1000 files, 33753339 bytes: 1000 right
+   ```
+
+From here, `-h` shows the examples on one screen, and `--help` shows every
+setting, command and exit code:
 
 ```powershell
-build\fakedrive.exe '@four-disks.txt'
+.\fakedrive.exe -h
 ```
 
-This starts the four disks that [four-disks.txt](four-disks.txt) describes. Copy
-between their drives with any program. Once a second, the window shows for each
-disk:
+The examples on the rest of this page write `fakedrive`. From the folder of
+the download that is `.\fakedrive.exe`.
+
+Many settings fit better in a file. This starts the four disks that
+[four-disks.txt](four-disks.txt) describes:
+
+```powershell
+fakedrive '@four-disks.txt'
+```
+
+## What it is not
+
+- **A place for data.** A fake drive gives back the right bytes only for the
+  files that a fake drive offers. Other bytes that a program writes read back
+  as zeros, and the verdict lists them as "bytes of no offered file". So the
+  source of a test copy is a fake drive too.
+- **A benchmark of a real drive.** The speed of each kind of drive is a model
+  with round numbers. Compare two programs, or two settings of one program, on
+  the same fake drive. [Against real drives](#against-real-drives) has the
+  measurements: a fake SSD copied about 2,000 small files a second where the
+  real one copied 3,200.
+- **A whole file system.** Some features of a real drive are missing, and a
+  program cannot ask it everything that it can ask a real drive. See
+  [What it does not do yet](#what-it-does-not-do-yet) and
+  [What Windows and programs see](#what-windows-and-programs-see).
+
+## While it runs
+
+Copy between the drives with any program. Once a second, the window shows for
+each disk:
 
 | Column | Meaning |
 | --- | --- |
@@ -41,9 +151,8 @@ disk:
 
 A copy that fills a disk brings one of the last two near 100 %.
 
-Enter prints the averages and what each drive received. `quit` ends the program,
-with exit code 0 when every file is right, and 1 when one is wrong or missing.
-Without arguments it prints all settings.
+Enter prints the averages and what each drive received. `quit` prints them too
+and ends the program.
 
 Three commands break the way to a drive while a program works with it:
 
@@ -58,13 +167,42 @@ A letter that is away answers "the device is not connected". A share answers
 available" to every other call. Windows cannot cancel a call to a drive that
 hangs, so a program that tries to waits too.
 
+## In a test script
+
+FakeDrive takes its commands from standard input and ends with an exit code, so
+a script can run a whole test. Wait for the line that starts with `Ready`, run
+the copy, write `quit`, and read the exit code:
+
+```powershell
+$start = [Diagnostics.ProcessStartInfo]::new("$PWD\fakedrive.exe")
+'disk', 'S:', 'files=1000', 'T:' | ForEach-Object { $start.ArgumentList.Add($_) }
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$fake = [Diagnostics.Process]::Start($start)
+do { $line = $fake.StandardOutput.ReadLine() } until ($null -eq $line -or $line -like 'Ready*')
+
+robocopy S:\ T:\ /e | Out-Null    # the program that you test
+
+$fake.StandardInput.WriteLine('quit')
+$report = $fake.StandardOutput.ReadToEnd()
+$fake.WaitForExit()
+"exit code $($fake.ExitCode)"
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every file that arrived is right |
+| 1 | A file is wrong or missing; `$report` names it |
+| 2 | A setting is wrong, or no drive is given |
+| 3 | A drive did not start, or WinFsp is not installed |
+
 ## Speed
 
 Each `disk` has a speed, which all drives on it share, as two partitions do. It
 is as fast as the PC, unless a setting makes it slower:
 
 ```powershell
-build\fakedrive.exe disk type=ssd S: files=100000 T: disk type=usb write=10M U:
+fakedrive disk type=ssd S: files=100000 T: disk type=usb write=10M U:
 ```
 
 | `type=` | read | write | `iops` | `at_once` | `seek` | `open` | `change` | `changes` | `line` |
@@ -145,7 +283,7 @@ A profile is a whole drive of a usual kind: the speed of its disk, and the file
 system, size and label of its drives.
 
 ```powershell
-build\fakedrive.exe disk profile=nvme S: files=100000 disk profile=usb-stick T: disk profile=nas \\nas\media
+fakedrive disk profile=nvme S: files=100000 disk profile=usb-stick T: disk profile=nas \\nas\media
 ```
 
 | `profile=` | speed | file system | size | label |
@@ -165,7 +303,7 @@ one. `remote-share` is a server behind a line of 20 Mbit/s. Settings after the
 profile change it, for the disk or for one drive:
 
 ```powershell
-build\fakedrive.exe disk profile=usb-stick write=8M T: format=exfat capacity=64G
+fakedrive disk profile=usb-stick write=8M T: format=exfat capacity=64G
 ```
 
 Give `nas` and `remote-share` a share name such as `\\nas\media`. With a letter
@@ -213,7 +351,7 @@ their index must then find another way.
 A program that synchronizes needs two drives that hold nearly the same files.
 
 ```powershell
-build\fakedrive.exe disk profile=nvme S: files=10000 folders=100 disk profile=usb-stick T: like=S: missing=5% outdated=5% files=200
+fakedrive disk profile=nvme S: files=10000 folders=100 disk profile=usb-stick T: like=S: missing=5% outdated=5% files=200
 ```
 
 - **`like=S:`** T: holds the files of S: from the start, as after an earlier
@@ -247,6 +385,23 @@ can be up to 7 bytes larger than asked: 4097 becomes 4104.
 A file with another name or date than its original is listed but is no fault,
 because a program can do that on purpose. A date is the same when the file
 system of the drive cannot keep it more exactly.
+
+## Build it yourself
+
+The build needs WinFsp with its **Developer** part, Visual Studio with the C++
+compiler, and PowerShell 7. It takes about a minute and puts the program in
+`build\fakedrive.exe`.
+
+```powershell
+pwsh ./build.ps1
+pwsh ./check.ps1
+```
+
+`check.ps1` copies between two fake drives with robocopy, breaks the copy in
+three ways, and expects each to be seen. Then it measures the speeds it set, and
+checks a FAT32 drive, a write-protected one, a pair to bring in step and a
+drive that goes away. It takes about a minute and uses S: and T:. When those
+letters are in use, give two free ones: `-Source X: -Target Y:`.
 
 ## What it does not do yet
 
@@ -284,7 +439,9 @@ that it can ask a real drive. Measured on 2026-12-25:
 
 ## Licence
 
-WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
-<https://github.com/winfsp/winfsp>. It is under the GPLv3, with an exception for
-open source programs. FakeDrive is for use on our own PCs; to publish it, first
-give it an open source licence.
+FakeDrive is under the Mozilla Public License 2.0. [LICENSE](LICENSE) holds its
+text.
+
+The drives are made with WinFsp - Windows File System Proxy, Copyright (C) Bill
+Zissimopoulos, <https://github.com/winfsp/winfsp>. WinFsp is under the GPLv3,
+with an exception that lets an open source program such as this one link to it.
